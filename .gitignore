@@ -1,0 +1,15 @@
+# 에디터 도구(스킬) 파일 — 프로젝트와 무관
+.claude/
+.agents/
+skills-lock.json
+
+# Roblox Studio 로컬 파일
+*.rbxl
+*.rbxlx
+*.rbxm.lock
+*.lock
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
