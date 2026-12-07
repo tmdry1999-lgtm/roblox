@@ -12,3 +12,9 @@
 
 ## Roblox Studio
 - `Roblox_Studio` MCP로 Studio에 연결됨. 게임을 수정하기 전에 어떤 플레이스에서 작업할지 사용자에게 확인한다.
+- 플레이스: "학년 올리기" (placeId 101267827501323).
+
+## Git
+- GitHub: https://github.com/tmdry1999-lgtm/roblox — `main`(확정본), `pre`(협동 수정용)
+- `src/`는 Studio 스크립트의 사본(Rojo 규칙 파일명). Studio에서 스크립트를 고치면 `src/`의 같은 파일도 Studio 원본과 똑같이 갱신한다.
+- 커밋·푸시는 사용자가 요청할 때만.
