@@ -30,6 +30,8 @@ local CONFIG = {
 	GOAL_STEP = 20,          -- 단계마다 늘어나는 정답 수
 	GOAL_REWARD = 30,        -- 달성 시 모두에게 칭찬 스티커
 	GOAL_BOOST_TIME = 120,
+	CHASE_LAG = 0.05,        -- 괴물 출발 위치 보정(초): 서버가 받는 위치가 끊겨 들어오는 만큼의 여유
+	CHASE_EASE = 0.92,       -- 필요 지식을 채운 플레이어를 쫓을 때 괴물의 실제 속도 비율 (허들에서 늦어져도 버틸 여유)
 }
 
 -- 연속 정답 콤보: 1번 x2, 2번 x2.5, 3번 이상 x3
@@ -41,9 +43,15 @@ local walkSpeedFor = GradeBuilder.WalkSpeedFor
 local function rebirthCost(rebirths: number): number
 	return 1000 * 2 ^ rebirths
 end
+-- 교실 도착 보상: 10학년까지는 1.25배씩, 그 뒤로는 완만하게 (11학년부터 맵 재사용)
 local function arrivalReward(grade: number): number
-	return math.floor(5 * 1.25 ^ (grade - 1))
+	if grade <= 10 then return math.floor(5 * 1.25 ^ (grade - 1)) end
+	return 37 + 4 * (grade - 10)
 end
+
+local MAP_GRADES = GameData.MAP_GRADES
+local physicalOf = GameData.PhysicalOf
+local lapOf = GameData.LapOf
 local function quizReward(grade: number): number
 	return 1 + math.floor(grade / 2)
 end
@@ -136,7 +144,7 @@ local function syncQuests(player: Player, s: State)
 end
 
 local function spawnCFrame(grade: number): CFrame
-	local g = school:FindFirstChild("Grade_" .. grade) or school:FindFirstChild("Grade_0")
+	local g = school:FindFirstChild("Grade_" .. physicalOf(grade)) or school:FindFirstChild("Grade_0")
 	local sp = g.Classroom.SpawnPoint
 	return sp.CFrame + Vector3.new(0, 2, 0)
 end
@@ -309,7 +317,7 @@ local function sendQuiz(player: Player, s: State, grade: number, source: string)
 		correctText = q.correctText, source = source,
 	}
 	QuizOpen:FireClient(player, {
-		grade = grade, text = q.text, choices = q.choices, grid = q.grid,
+		grade = grade, text = q.text, choices = q.choices, grid = q.grid, visual = q.visual,
 		typeName = q.typeName, review = q.review, source = source,
 	})
 end
@@ -331,15 +339,31 @@ local function deskSeatOf(hum: Humanoid): Seat?
 	return nil
 end
 
--- 책상이 있는 교실의 학년 (입학 교실은 1학년 문제)
-local function gradeOf(inst: Instance): number
+-- 칠판·책상이 있는 실제 교실 번호 (Grade_N 폴더, 0 = 입학 교실)
+local function physicalAt(inst: Instance): number
 	local p = inst.Parent
 	while p and p ~= workspace do
-		local g = p:GetAttribute("Grade")
-		if type(g) == "number" then return math.max(g, 1) end
+		if p.Name:match("^Grade_") then
+			return (p:GetAttribute("Grade") :: number?) or 0
+		end
 		p = p.Parent
 	end
-	return 1
+	return 0
+end
+
+-- 이 플레이어에게 그 교실의 문제 학년 (입학 교실 1회차는 1학년 문제)
+local function quizGradeAt(inst: Instance, s: State): number
+	return math.max(1, GameData.LogicalRoom(physicalAt(inst), s.checkpoint))
+end
+
+-- 책상의 실제 배수와 필요 정답 수 (11학년부터 회차만큼 올라감, 입학 교실 책상은 그대로)
+local function deskStats(seat: Instance, s: State): (number, number)
+	local p = physicalAt(seat)
+	local tier = seat:GetAttribute("DeskTier") :: number
+	if p > 0 then
+		tier += GameData.LogicalRoom(p, s.checkpoint) - p
+	end
+	return tier, (tier - 1) * 2
 end
 
 -- 책상 문제: 앉고 있으면 주기적으로 출제. 답하지 않고 창을 닫아도 간격이 지나면 새 문제
@@ -349,7 +373,7 @@ local function deskQuizTick(player: Player, s: State, seat: Instance)
 		s.deskQuizAt = t + CONFIG.DESK_QUIZ_FIRST
 	elseif t >= s.deskQuizAt then
 		s.deskQuizAt = t + CONFIG.DESK_QUIZ_INTERVAL
-		sendQuiz(player, s, gradeOf(seat), "desk")
+		sendQuiz(player, s, quizGradeAt(seat, s), "desk")
 	end
 end
 
@@ -367,7 +391,7 @@ task.spawn(function()
 			local seat = deskSeatOf(hum)
 			local gained = 0
 			if seat then
-				gained = (seat:GetAttribute("DeskTier") :: number) * CONFIG.DESK_GAIN_PER_SEC * CONFIG.TICK * mult
+				gained = (deskStats(seat, s)) * CONFIG.DESK_GAIN_PER_SEC * CONFIG.TICK * mult
 				deskQuizTick(player, s, seat)
 				questAdd(player, s, "sit", CONFIG.TICK)
 			else
@@ -402,14 +426,26 @@ for _, floor in CollectionService:GetTagged("ClassroomFloor") do
 	floor.Touched:Connect(function(hit)
 		local player = playerFromHit(hit)
 		local s = player and states[player]
-		if not s or grade <= s.checkpoint then return end
-		s.checkpoint = grade
-		local reward = arrivalReward(grade)
+		if not s or grade == 0 then return end
+		-- 진급 조건: 다음 학년 괴물을 따돌리고 그 교실에 도착 (11학년부터는 필수: 복도를 거꾸로 걸어 오는 꼼수 방지)
+		-- 1회차(10학년까지)는 예전처럼 더 높은 학년 교실에 닿으면 진급
+		local nextG = s.checkpoint + 1
+		local escaped = s.escaped == nextG or (s.chase ~= nil and s.chase.grade == nextG)
+		local g
+		if escaped and physicalOf(nextG) == grade then
+			g = nextG
+		elseif s.checkpoint < MAP_GRADES and grade > s.checkpoint then
+			g = grade
+		else
+			return
+		end
+		s.checkpoint = g
+		local reward = arrivalReward(g)
 		s.stickers += reward
-		if grade > s.best then s.best = grade end
+		if g > s.best then s.best = g end
 		sync(player :: Player, s)
-		Notify:FireClient(player, string.format("%d학년 교실 도착! 칭찬 스티커 +%d", grade, reward))
-		Effect:FireClient(player, "arrive", grade)
+		Notify:FireClient(player, string.format("%d학년 교실 도착! 칭찬 스티커 +%d", g, reward))
+		Effect:FireClient(player, "arrive", g)
 	end)
 end
 
@@ -427,7 +463,7 @@ for _, seat in CollectionService:GetTagged("Desk") do
 			Notify:FireClient(player, string.format("책상 이용 금지! %d초 뒤에 다시 앉을 수 있어요", math.ceil(banLeft)))
 			return
 		end
-		local required = seat:GetAttribute("RequiredCorrect") :: number
+		local _, required = deskStats(seat, s)
 		if s.correct < required then
 			task.defer(ejectFromSeat, hum, seat)
 			Notify:FireClient(player, string.format("이 책상은 칠판 정답 %d개가 필요해요 (현재 %d개)", required, s.correct))
@@ -542,7 +578,6 @@ end
 
 -- 칠판 퀴즈
 for _, board in CollectionService:GetTagged("Blackboard") do
-	local grade = board:GetAttribute("Grade") :: number
 	local prompt = board:FindFirstChildOfClass("ProximityPrompt")
 	if not prompt then continue end
 	prompt.Triggered:Connect(function(player)
@@ -553,7 +588,7 @@ for _, board in CollectionService:GetTagged("Blackboard") do
 			Notify:FireClient(player, string.format("%d초 뒤에 다시 도전할 수 있어요", math.ceil(wait)))
 			return
 		end
-		sendQuiz(player, s, grade, "board")
+		sendQuiz(player, s, quizGradeAt(board, s), "board")
 	end)
 end
 
@@ -622,6 +657,7 @@ RebirthRF.OnServerInvoke = function(player)
 	s.knowledge = 0
 	s.rebirths += 1
 	s.checkpoint = 0
+	s.escaped = nil
 	sync(player, s)
 	sendToCheckpoint(player)
 	return true, string.format("환생 완료! 영구 배수 x%.1f", 1 + CONFIG.REBIRTH_BONUS * s.rebirths)
@@ -636,7 +672,7 @@ if RunService:IsStudio() then
 		if not s then return nil end
 		if key == "knowledge" then s.knowledge = value
 		elseif key == "correct" then s.correct = value
-		elseif key == "checkpoint" then s.checkpoint = value; sendToCheckpoint(player)
+		elseif key == "checkpoint" then s.checkpoint = value; s.escaped = nil; sendToCheckpoint(player)
 		elseif key == "stickers" then s.stickers = value
 		elseif key == "best" then s.best = value
 		elseif key == "goal" then addGoal(value)
@@ -672,16 +708,66 @@ local function endChase(player: Player, s: State)
 end
 
 local function startChase(player: Player, s: State, c: Course, root: BasePart)
-	local model = GradeBuilder.BuildChaser(c.grade)
+	-- 이 복도(실제 맵 c.grade)가 이 플레이어에게 몇 학년인지: 보통은 다음 학년
+	local nextG = s.checkpoint + 1
+	local g = if physicalOf(nextG) == c.grade then nextG else c.grade + MAP_GRADES * lapOf(nextG)
+	local required = GradeBuilder.RequiredKnowledge(g)
+	local speed = math.floor(GradeBuilder.WalkSpeedFor(required))
+	local model = GradeBuilder.BuildChaser(g)
 	model.Name = "HomeworkMonster_" .. player.Name
-	local z = math.min(c.startZ - 5, root.Position.Z - c.headStart)
+	local reach = (model:GetAttribute("HalfDepth") :: number) + 1.5 -- 이 거리보다 가까워지면 잡힘
+	-- 출발 거리 = 잡히는 거리 + 여유(headStart) + 위치 끊김 보정
+	-- (통신 지연 자체는 괴물과 플레이어에 똑같이 적용되므로 더하지 않는다)
+	local gap = c.headStart + speed * CONFIG.CHASE_LAG
+	local z = root.Position.Z - (reach + gap)
 	model:PivotTo(CFrame.new(0, GradeBuilder.FLOOR_Y, z))
 	model.Parent = chasersFolder
-	s.chase = { course = c, z = z, x = 0, model = model, reach = (model:GetAttribute("HalfDepth") :: number) + 1.5 }
+	-- 내가 더 느리면 복도 끝에 닿기 전에 반드시 따라잡는 속도 배율 (짧은 복도에서도 "느리면 잡힘"이 지켜지게)
+	local runLength = math.max(10, c.endZ - root.Position.Z)
+	s.chase = {
+		course = c, grade = g, speed = speed, required = required,
+		z = z, x = 0, model = model, reach = reach,
+		catchUp = (runLength + gap) / runLength * 1.15,
+	}
 	player:SetAttribute("ChaseActive", true)
-	player:SetAttribute("ChaserSpeed", c.speed)
-	player:SetAttribute("ChaseRequired", c.required)
-	Notify:FireClient(player, string.format("숙제 괴물이 쫓아온다! (괴물 속도 %d)", c.speed))
+	player:SetAttribute("ChaserSpeed", speed)
+	player:SetAttribute("ChaseRequired", required)
+	Notify:FireClient(player, string.format("%d학년 숙제 괴물이 쫓아온다! (괴물 속도 %d)", g, speed))
+end
+
+-- 10학년 교실 출구 포털 → 입학 교실 출구 앞 (11학년은 1학년 맵 복도부터)
+do
+	local lastFloor = school:FindFirstChild("Grade_" .. MAP_GRADES).Classroom.Floor
+	local exitZ = lastFloor.Position.Z + GradeBuilder.ROOM / 2
+	local portal = Instance.new("Part")
+	portal.Name = "NextLapPortal"
+	portal.Anchored = true
+	portal.CanCollide = false
+	portal.CanQuery = false
+	portal.Size = Vector3.new(16, 10, 1.5)
+	portal.CFrame = CFrame.new(0, GradeBuilder.FLOOR_Y + 5, exitZ + 0.6)
+	portal.Material = Enum.Material.Neon
+	portal.Color = Color3.fromRGB(170, 90, 255)
+	portal.Transparency = 0.35
+	portal.Parent = workspace
+	local lobbyFloor = school.Grade_0.Classroom.Floor
+	local arrivePos = Vector3.new(0, GradeBuilder.FLOOR_Y + 3, lobbyFloor.Position.Z + GradeBuilder.ROOM / 2 - 6)
+	local busy: { [Player]: boolean } = {}
+	portal.Touched:Connect(function(hit)
+		local player = playerFromHit(hit)
+		local s = player and states[player]
+		if not s or busy[player] then return end
+		busy[player] = true
+		task.delay(1, function() busy[player] = nil end)
+		endChase(player, s)
+		s.lastZ = nil
+		if s.checkpoint >= MAP_GRADES and physicalOf(s.checkpoint) == MAP_GRADES then
+			player.Character:PivotTo(CFrame.lookAt(arrivePos, arrivePos + Vector3.new(0, 0, 1)))
+			Notify:FireClient(player, string.format("🌀 %d학년 시작! 숙제 괴물이 더 빨라졌어요", s.checkpoint + 1))
+		else
+			sendToCheckpoint(player)
+		end
+	end)
 end
 
 RunService.Heartbeat:Connect(function(dt)
@@ -701,16 +787,20 @@ RunService.Heartbeat:Connect(function(dt)
 			local c: Course = ch.course
 			if pos.Z >= c.endZ or pos.Z < c.startZ - 2 or pos.Y < CONFIG.KILL_Y then
 				if pos.Z >= c.endZ then
-					questAdd(player, s, "escape", 1) -- 따돌리기 성공
+					s.escaped = ch.grade -- 따돌리기 성공: 이 학년 교실로 진급 가능
+					questAdd(player, s, "escape", 1)
 				end
 				endChase(player, s) -- 도착, 후퇴, 낙하
 			else
-				ch.z += c.speed * dt
+				-- 규칙: 내 속도 ≥ 괴물 속도면 탈출, 느리면 잡힘 (화면의 초록/빨강 표시와 같은 기준)
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				local runSpeed = if hum and math.floor(hum.WalkSpeed) < ch.speed then ch.speed * ch.catchUp else ch.speed * CONFIG.CHASE_EASE
+				ch.z += runSpeed * dt
 				ch.x += (pos.X - ch.x) * math.min(1, dt * 3)
 				ch.model:PivotTo(CFrame.new(ch.x, GradeBuilder.FLOOR_Y, ch.z))
 				if pos.Z - ch.z < ch.reach then
 					endChase(player, s)
-					Notify:FireClient(player, string.format("숙제 괴물에게 잡혔다! 지식 %d까지 모아서 다시 도전하자", c.required))
+					Notify:FireClient(player, string.format("숙제 괴물에게 잡혔다! 지식 %d까지 모아서 다시 도전하자", ch.required))
 					sendToCheckpoint(player)
 				end
 			end
@@ -738,6 +828,7 @@ TeleportRF.OnServerInvoke = function(player, grade)
 	end
 	endChase(player, s)
 	s.checkpoint = grade
+	s.escaped = nil
 	s.lastZ = nil
 	sync(player, s)
 	sendToCheckpoint(player)

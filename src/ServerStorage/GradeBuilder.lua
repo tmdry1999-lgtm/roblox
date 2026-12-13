@@ -54,16 +54,11 @@ end
 GradeBuilder.HALL_W = 16 -- 복도 폭 (교실 문 폭과 동일)
 GradeBuilder.SEG = 6     -- 복도 바닥 타일 길이
 
--- 지식 → 이동 속도 (서버와 난이도 공식이 같이 씀)
-GradeBuilder.MAX_WALKSPEED = 100
-function GradeBuilder.WalkSpeedFor(knowledge: number): number
-	return math.min(GradeBuilder.MAX_WALKSPEED, 16 + 2.5 * math.sqrt(knowledge / 10))
-end
-
--- 학년 N을 통과하는 데 필요한 지식 (이 값에서 괴물 속도를 역산)
-function GradeBuilder.RequiredKnowledge(n: number): number
-	return math.floor(150 * n ^ 1.6 / 10 + 0.5) * 10
-end
+-- 지식→속도, 필요 지식, 학년→맵 공식은 클라이언트도 쓰므로 ReplicatedStorage.GameData에 있다
+local GameData = require(game:GetService("ReplicatedStorage"):WaitForChild("GameData"))
+GradeBuilder.WalkSpeedFor = GameData.WalkSpeedFor
+GradeBuilder.RequiredKnowledge = GameData.RequiredKnowledge
+GradeBuilder.MAX_GRADE_MAP = GameData.MAP_GRADES -- 실제로 만드는 학년 맵 수 (11학년부터는 1학년 맵 재사용)
 
 -- 난이도 공식: 필요 지식을 먼저 정하고, 그 지식의 속도 = 괴물 속도. 점프 요소는 조금만
 function GradeBuilder.Difficulty(n: number)
@@ -348,7 +343,7 @@ end
 function GradeBuilder.BuildChaser(n: number): Model
 	local model = Instance.new("Model")
 	model.Name = "HomeworkMonster"
-	local s = 1 + 0.08 * (n - 1)
+	local s = 1 + 0.08 * (math.min(n, 13) - 1) -- 복도 폭을 넘지 않게 13학년 크기에서 멈춤
 	local w, d = 9 * s, 6 * s
 	local sheetH = 1.4 * s
 	local sheets = 6

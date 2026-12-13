@@ -18,7 +18,7 @@
 - [테스트 빌드](design/build-v0.md) — Studio에 만든 1~10학년 (v1: 숙제 괴물 추격): 구조, 테마, 공식, 테스트 결과
 - [핵심 루프 분석과 교육 접목](design/core-loop.md)
 - [주제 후보 (토론용)](design/topic-candidates.md)
-- [문제 주제: 초1 수학](design/curriculum-g1-math.md) — 게임 학년↔단원 매핑, 오답 힌트, 약점 복습, 추가 후보
+- [문제 주제: 초1 수학](design/curriculum-g1-math.md) — 14개 유형(그림 문제 포함), 게임 학년↔단원 매핑, 오답 힌트, 약점 복습
 
 ## 기록
 - [decisions.md](decisions.md) — 확정된 결정

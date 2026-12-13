@@ -15,6 +15,48 @@ GameData.Sounds = {
 GameData.PET_COST = 25 -- 필통 뽑기 1회 (칭찬 스티커)
 GameData.MAX_EQUIP = 3 -- 따라다니는 친구 수 (가장 좋은 친구 자동 장착)
 
+-- ===== 학년 공식 (서버·클라이언트·맵 생성기 공용) =====
+-- 학년은 끝없이 오르지만 맵은 1~10학년만 있다. 11학년은 1학년 맵, 12학년은 2학년 맵을 다시 쓴다.
+GameData.MAP_GRADES = 10
+GameData.SOFT_SPEED = 80     -- 이 속도를 넘는 부분은 완만하게(35%) 오름 (10학년까지는 영향 없음)
+GameData.SOFT_RATE = 0.35
+GameData.MAX_WALKSPEED = 250
+
+-- 지식 → 이동 속도 (괴물 속도도 이 공식으로 역산)
+function GameData.WalkSpeedFor(knowledge: number): number
+	local s = 16 + 2.5 * math.sqrt(math.max(knowledge, 0) / 10)
+	if s > GameData.SOFT_SPEED then
+		s = GameData.SOFT_SPEED + (s - GameData.SOFT_SPEED) * GameData.SOFT_RATE
+	end
+	return math.min(GameData.MAX_WALKSPEED, s)
+end
+
+-- 학년 N을 통과하는 데 필요한 지식
+function GameData.RequiredKnowledge(n: number): number
+	return math.floor(150 * n ^ 1.6 / 10 + 0.5) * 10
+end
+
+-- 학년 → 실제 맵 번호(1~10, 0 = 입학 교실)
+function GameData.PhysicalOf(g: number): number
+	if g <= 0 then return 0 end
+	return ((g - 1) % GameData.MAP_GRADES) + 1
+end
+
+-- 학년 → 회차(0 = 1~10학년, 1 = 11~20학년 ...)
+function GameData.LapOf(g: number): number
+	if g <= 0 then return 0 end
+	return math.floor((g - 1) / GameData.MAP_GRADES)
+end
+
+-- 실제 교실 p(0 = 입학 교실)가 이 플레이어에게 몇 학년인지 (체크포인트 기준)
+-- 예) 체크포인트 10: 10학년 교실 = 10, 입학 교실 = 10, 1학년 교실 = 11
+function GameData.LogicalRoom(p: number, checkpoint: number): number
+	local lap = GameData.LapOf(checkpoint + 1)
+	if p <= 0 then return GameData.MAP_GRADES * lap end
+	if checkpoint > 0 and p == GameData.PhysicalOf(checkpoint) then return checkpoint end
+	return p + GameData.MAP_GRADES * lap
+end
+
 GameData.Rarities = {
 	{ id = "common", name = "일반", weight = 55, color = rgb(210, 210, 210) },
 	{ id = "uncommon", name = "고급", weight = 30, color = rgb(110, 215, 120) },

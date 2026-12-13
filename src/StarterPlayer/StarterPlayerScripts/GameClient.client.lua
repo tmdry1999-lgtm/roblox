@@ -169,6 +169,93 @@ for i = 1, 30 do
 	gridCells[i] = c
 end
 
+-- 그림 문제 영역 (10개씩 묶음, 몇째 과일 줄, 시계)
+local visualFrame = Instance.new("Frame")
+visualFrame.BackgroundTransparency = 1
+visualFrame.Size = UDim2.fromOffset(540, 148)
+visualFrame.Position = UDim2.fromOffset(20, 128)
+visualFrame.Visible = false
+visualFrame.Parent = quiz
+
+local function box(parent: Instance, size: UDim2, pos: UDim2, color: Color3, r: number?): Frame
+	local f = Instance.new("Frame")
+	f.Size = size
+	f.Position = pos
+	f.BackgroundColor3 = color
+	f.BorderSizePixel = 0
+	f.Parent = parent
+	if r then corner(f, r) end
+	return f
+end
+
+local function drawVisual(v)
+	for _, c in visualFrame:GetChildren() do c:Destroy() end
+	if v.kind == "bundles" then
+		-- 10개 묶음 = 세로 막대(칸 10개), 낱개 = 작은 칸 (5개씩 세로로)
+		local x = 10
+		for _ = 1, v.tens do
+			local bar = box(visualFrame, UDim2.fromOffset(18, 140), UDim2.fromOffset(x, 4), Color3.fromRGB(255, 190, 80), 4)
+			for j = 1, 9 do
+				box(bar, UDim2.new(1, 0, 0, 2), UDim2.fromOffset(0, j * 14 - 1), Color3.fromRGB(170, 110, 40))
+			end
+			x += 24
+		end
+		x += 20
+		for i = 1, v.ones do
+			local col, row = math.floor((i - 1) / 5), (i - 1) % 5
+			box(visualFrame, UDim2.fromOffset(18, 14), UDim2.fromOffset(x + col * 24, 130 - row * 18), Color3.fromRGB(120, 200, 255), 3)
+		end
+	elseif v.kind == "row" then
+		-- 몇째: 과일 줄 + 왼쪽/오른쪽 표시
+		local n = #v.items
+		local w = 58
+		local startX = (540 - n * (w + 8) + 8) / 2
+		for i, e in v.items do
+			local cell = box(visualFrame, UDim2.fromOffset(w, 70), UDim2.fromOffset(startX + (i - 1) * (w + 8), 22), Color3.fromRGB(250, 250, 240), 10)
+			local l = label(cell, e, UDim2.fromScale(1, 1), UDim2.new())
+			l.TextXAlignment = Enum.TextXAlignment.Center
+			l.TextStrokeTransparency = 1
+		end
+		local left = label(visualFrame, "← 왼쪽", UDim2.fromOffset(90, 26), UDim2.fromOffset(startX, 100), Color3.fromRGB(255, 230, 150))
+		left.TextStrokeTransparency = 1
+		local right = label(visualFrame, "오른쪽 →", UDim2.fromOffset(90, 26), UDim2.fromOffset(startX + n * (w + 8) - 8 - 90, 100), Color3.fromRGB(255, 230, 150))
+		right.TextXAlignment = Enum.TextXAlignment.Right
+		right.TextStrokeTransparency = 1
+	elseif v.kind == "clock" then
+		local size = 140
+		local face = box(visualFrame, UDim2.fromOffset(size, size), UDim2.fromOffset(270 - size / 2, 4), Color3.fromRGB(255, 255, 250), size / 2)
+		local st = Instance.new("UIStroke")
+		st.Thickness = 4
+		st.Color = Color3.fromRGB(60, 60, 70)
+		st.Parent = face
+		for n = 1, 12 do
+			local ang = math.rad(n * 30)
+			local r = size / 2 - 14
+			local l = label(face, tostring(n), UDim2.fromOffset(20, 18), UDim2.fromOffset(size / 2 + math.sin(ang) * r - 10, size / 2 - math.cos(ang) * r - 9), Color3.fromRGB(40, 40, 40))
+			l.TextXAlignment = Enum.TextXAlignment.Center
+			l.TextStrokeTransparency = 1
+		end
+		-- 바늘: 가운데를 중심으로 돌도록 길이 2배 틀의 위쪽 절반에만 그린다
+		local function hand(len: number, thick: number, deg: number, color: Color3)
+			local holder = Instance.new("Frame")
+			holder.BackgroundTransparency = 1
+			holder.Size = UDim2.fromOffset(thick, len * 2)
+			holder.AnchorPoint = Vector2.new(0.5, 0.5)
+			holder.Position = UDim2.fromOffset(size / 2, size / 2)
+			holder.Rotation = deg
+			holder.Parent = face
+			box(holder, UDim2.new(1, 0, 0.5, 0), UDim2.new(), color, 2)
+		end
+		hand(size * 0.27, 7, (v.h % 12) * 30 + v.m * 0.5, Color3.fromRGB(40, 40, 60)) -- 짧은바늘
+		hand(size * 0.42, 4, v.m * 6, Color3.fromRGB(220, 60, 60)) -- 긴바늘
+		local dot = box(face, UDim2.fromOffset(10, 10), UDim2.fromOffset(size / 2, size / 2), Color3.fromRGB(40, 40, 60), 5)
+		dot.AnchorPoint = Vector2.new(0.5, 0.5)
+		local legend = label(visualFrame, "짧은바늘 = 시\n긴바늘(빨강) = 분", UDim2.fromOffset(150, 44), UDim2.fromOffset(370, 50), Color3.fromRGB(220, 240, 220))
+		legend.TextStrokeTransparency = 1
+	end
+	visualFrame.Visible = true
+end
+
 local hintL = label(quiz, "", UDim2.new(1, -40, 0, 44), UDim2.fromOffset(20, 290), Color3.fromRGB(255, 240, 180))
 hintL.TextXAlignment = Enum.TextXAlignment.Center
 hintL.TextWrapped = true
@@ -198,19 +285,20 @@ end
 
 closeBtn.Activated:Connect(function() quiz.Visible = false end)
 
--- 격자가 있으면 보기를 아래로 내리고 창을 키움
-local function layout(hasGrid: boolean)
-	local y = if hasGrid then 286 else 132
+-- 격자·그림이 있으면 보기를 아래로 내리고 창을 키움. 보기가 2개면 한 줄만
+local function layout(hasPicture: boolean, nChoices: number)
+	local y = if hasPicture then 286 else 132
 	for i, b in choiceBtns do
+		b.Visible = i <= nChoices
 		b.Size = UDim2.fromOffset(260, 56)
 		b.Position = UDim2.fromOffset(if i % 2 == 1 then 20 else 300, y + (if i <= 2 then 0 else 64))
 	end
-	resultL.Position = UDim2.fromOffset(20, y + 128)
-	hintL.Position = UDim2.fromOffset(20, y + 160)
-	local h = y + 214
+	local by = y + (if nChoices <= 2 then 64 else 128)
+	resultL.Position = UDim2.fromOffset(20, by)
+	hintL.Position = UDim2.fromOffset(20, by + 32)
+	local h = by + 86
 	quiz.Size = UDim2.fromOffset(580, h)
 	quiz.Position = UDim2.new(0.5, -290, 0.5, -h / 2)
-	grid.Visible = hasGrid
 end
 
 QuizOpen.OnClientEvent:Connect(function(data)
@@ -244,7 +332,14 @@ QuizOpen.OnClientEvent:Connect(function(data)
 			end
 		end
 	end
-	layout(g ~= nil)
+	grid.Visible = g ~= nil
+	local v = data.visual
+	if v then
+		drawVisual(v)
+	else
+		visualFrame.Visible = false
+	end
+	layout(g ~= nil or v ~= nil, #data.choices)
 	quiz.Visible = true
 end)
 
@@ -296,7 +391,7 @@ RunService.RenderStepped:Connect(function()
 		local my = hum and math.floor(hum.WalkSpeed) or 16
 		chaseL.Visible = true
 		chaseL.Text = string.format("📚 숙제 괴물! 괴물 %d vs 나 %d · 필요 지식 %s", cs, my, fmt(player:GetAttribute("ChaseRequired") or 0))
-		chaseL.BackgroundColor3 = if my > cs then Color3.fromRGB(30, 120, 60) else Color3.fromRGB(150, 25, 35)
+		chaseL.BackgroundColor3 = if my >= cs then Color3.fromRGB(30, 120, 60) else Color3.fromRGB(150, 25, 35)
 	else
 		chaseL.Visible = false
 	end
